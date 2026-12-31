@@ -1,12 +1,17 @@
 import React, { useState, useEffect } from "react";
 import {
-  Grid, Save, LogOut, Plus, RotateCcw, Layers, RefreshCw, Truck, Zap, Key,
-  ClipboardList, Trash2, AlertTriangle, Users, Gauge, BarChart2, CheckCircle2,
-  Package, SatelliteDish, Download
+  Grid, Save, LogOut, Plus, RotateCcw, Layers, RefreshCw,
+  ClipboardList, Trash2, AlertTriangle, Users, Gauge, BarChart2,
+  CheckCircle2, Package, SatelliteDish, Download, BookOpen, X, Check, Sparkles
 } from "lucide-react";
-import { UNITS, METRIC_TYPES, MONTH_NAMES } from "../utils/helpers";
-import { doc, writeBatch, collection, getDocs } from "firebase/firestore";
+import {
+  UNITS, METRIC_TYPES, MONTH_NAMES,
+  toUnitKey, resolveUnitName
+} from "../utils/helpers";
+import { doc, writeBatch, collection, getDocs, getDoc, setDoc } from "firebase/firestore";
 import { db, appId } from "../config/firebase";
+
+const ALIAS_STORAGE_KEY = "operasyon_unit_aliases_v1";
 
 // Excel aktarımı için kütüphane yükleyici
 const loadXlsxLibrary = () =>
@@ -19,18 +24,13 @@ const loadXlsxLibrary = () =>
     document.head.appendChild(script);
   });
 
-// Türkçe uyumlu birim adı normalizasyonu (i -> İ, fazla boşlukları temizler)
-const normalizeUnit = (name) => {
-  if (!name) return "";
-  return String(name)
-    .trim()
-    .replace(/\s+/g, " ")
-    .toLocaleUpperCase("tr-TR");
-};
-
 // Firestore doküman ID'sinde "/" karakteri varsa hatayı önler
 const makeSafeDocId = (unit, year, month) => {
-  const safeUnit = normalizeUnit(unit).replace(/\//g, "_");
+  const safeUnit = String(unit || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLocaleUpperCase("tr-TR")
+    .replace(/\//g, "_");
   return `${safeUnit}-${parseInt(year, 10)}-${parseInt(month, 10)}`;
 };
 
@@ -106,6 +106,129 @@ const AdminPanel = ({
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
   const [localSaving, setLocalSaving] = useState(false);
+
+  // ================= ÖĞRETİLEBİLİR BİRİM EŞLEŞTİRME STATE'LERİ =================
+  const [customAliases, setCustomAliases] = useState(() => {
+    try {
+      const cached = localStorage.getItem(ALIAS_STORAGE_KEY);
+      return cached ? JSON.parse(cached) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [showAliasModal, setShowAliasModal] = useState(false);
+  const [newAliasRaw, setNewAliasRaw] = useState("");
+  const [newAliasTarget, setNewAliasTarget] = useState(UNITS[1] || "AYDIN DDN");
+  const [unknownModal, setUnknownModal] = useState({
+    open: false,
+    units: [],
+    selections: {},
+    learnPermanently: true
+  });
+
+  // Firestore'dan kayıtlı birim eşleştirmelerini yükle
+  useEffect(() => {
+    const loadAliases = async () => {
+      try {
+        const aliasDocRef = doc(db, "artifacts", appId, "public", "data", "unit_aliases", "mappings");
+        const snap = await getDoc(aliasDocRef);
+        if (snap.exists() && snap.data()?.aliases) {
+          const loaded = snap.data().aliases;
+          setCustomAliases(loaded);
+          localStorage.setItem(ALIAS_STORAGE_KEY, JSON.stringify(loaded));
+        }
+      } catch (err) {
+        console.warn("Birim eşleştirmeleri Firestore'dan okunamadı, yerel önbellek kullanılıyor:", err);
+      }
+    };
+    loadAliases();
+  }, []);
+
+  const persistCustomAliases = async (nextAliases) => {
+    setCustomAliases(nextAliases);
+    try {
+      localStorage.setItem(ALIAS_STORAGE_KEY, JSON.stringify(nextAliases));
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const aliasDocRef = doc(db, "artifacts", appId, "public", "data", "unit_aliases", "mappings");
+      await setDoc(aliasDocRef, { aliases: nextAliases, updatedAt: new Date().toISOString() }, { merge: true });
+    } catch (err) {
+      console.error("Birim eşleştirmeleri Firestore'a kaydedilemedi:", err);
+    }
+  };
+
+  // Aktif ekrandaki birim adlarını güncel sözlüğe göre hemen düzelt
+  const applyAliasesToActiveGrid = (aliasesMap) => {
+    const resolveField = (rows, field) => {
+      let changed = false;
+      const updated = rows.map((row) => {
+        if (!row[field] || !String(row[field]).trim()) return row;
+        const resolved = resolveUnitName(row[field], aliasesMap);
+        if (resolved !== row[field]) {
+          changed = true;
+          return { ...row, [field]: resolved };
+        }
+        return row;
+      });
+      return { updated, changed };
+    };
+
+    if (activeTab === "fleetMonthly") {
+      setFleetMonthlyGrid((prev) => {
+        const { updated, changed } = resolveField(prev, "unit");
+        if (changed) setPendingChanges(true);
+        return updated;
+      });
+    } else if (activeTab === "kms") {
+      setKmsGrid((prev) => {
+        const { updated, changed } = resolveField(prev, "unit");
+        if (changed) setPendingChanges(true);
+        return updated;
+      });
+    } else if (activeTab === "personnel") {
+      setPersonnelGrid((prev) => {
+        const { updated, changed } = resolveField(prev, "unit");
+        if (changed) setPendingChanges(true);
+        return updated;
+      });
+    } else if (activeTab === "quantities") {
+      setQuantitiesGrid((prev) => {
+        const { updated, changed } = resolveField(prev, "birim");
+        if (changed) setPendingChanges(true);
+        return updated;
+      });
+    } else if (activeTab === "nihaiTeslim") {
+      setNihaiTeslimGrid((prev) => {
+        const { updated, changed } = resolveField(prev, "unit");
+        if (changed) setPendingChanges(true);
+        return updated;
+      });
+    }
+  };
+
+  const handleAddCustomAlias = async (e) => {
+    e.preventDefault();
+    const rawClean = newAliasRaw.trim();
+    const key = toUnitKey(rawClean);
+    if (!key) return alert("Lütfen kaynak birim adını yazın (örn: AYDIN_DDN veya LİMANTEPE).");
+    if (!newAliasTarget) return alert("Lütfen hedef birimi seçin.");
+
+    const nextAliases = {
+      ...customAliases,
+      [key]: { raw: rawClean.toLocaleUpperCase("tr-TR"), target: newAliasTarget }
+    };
+    await persistCustomAliases(nextAliases);
+    applyAliasesToActiveGrid(nextAliases);
+    setNewAliasRaw("");
+  };
+
+  const handleDeleteCustomAlias = async (aliasKey) => {
+    const nextAliases = { ...customAliases };
+    delete nextAliases[aliasKey];
+    await persistCustomAliases(nextAliases);
+  };
 
   const MONTH_INDICES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   const FLEET_COUNTS_COLUMNS = ["ozmal", "ozMasHar", "kiralik", "destek", "motor", "parcaBasi"];
@@ -330,7 +453,12 @@ const AdminPanel = ({
           const docData = docSnap.data();
           if (Number(docData.year) === targetYear && Number(docData.month) === targetMonth && docData.records) {
             docData.records.forEach((r) => {
-              loadedData.push({ unit: docData.unit || "", plate: r.plate || "", tarih: r.date || "", km: r.km !== undefined && r.km !== null ? r.km : "" });
+              loadedData.push({
+                unit: docData.unit || "",
+                plate: r.plate || "",
+                tarih: r.date || "",
+                km: r.km !== undefined && r.km !== null ? r.km : ""
+              });
             });
           }
         });
@@ -535,6 +663,19 @@ const AdminPanel = ({
     setPendingChanges(true);
   };
 
+  // Elle yazılan birim hücresinden çıkıldığında otomatik eşleştir
+  const handleUnitCellBlur = (tab, rowIndex, colKey, value) => {
+    if (!value || !String(value).trim()) return;
+    const resolved = resolveUnitName(value, customAliases);
+    if (resolved !== value) {
+      if (tab === "fleetMonthly") handleFleetMonthlyChange(rowIndex, colKey, resolved);
+      else if (tab === "kms") handleKmsChange(rowIndex, colKey, resolved);
+      else if (tab === "personnel") handlePersonnelChange(rowIndex, colKey, resolved);
+      else if (tab === "quantities") handleQuantitiesChange(rowIndex, colKey, resolved);
+      else if (tab === "nihaiTeslim") handleNihaiTeslimChange(rowIndex, colKey, resolved);
+    }
+  };
+
   const handleMouseDown = (r, c) => {
     setSelection({ start: { r, c }, end: { r, c }, isDragging: true });
   };
@@ -625,7 +766,8 @@ const AdminPanel = ({
           if (targetColIndex < PERSONNEL_COLUMNS.length) {
             const colKey = PERSONNEL_COLUMNS[targetColIndex].key;
             let val = cellValue.trim();
-            if (colKey !== "name" && colKey !== "unit") val = val.replace(",", ".");
+            if (colKey === "unit") val = resolveUnitName(val, customAliases);
+            else if (colKey !== "name") val = val.replace(",", ".");
             newData[targetRowIndex] = { ...newData[targetRowIndex], [colKey]: val };
           }
         });
@@ -646,7 +788,10 @@ const AdminPanel = ({
         row.split("\t").forEach((cellValue, cIndex) => {
           const targetColIndex = startColIndex + cIndex;
           if (targetColIndex < KMS_COLUMNS.length) {
-            newData[targetRowIndex] = { ...newData[targetRowIndex], [KMS_COLUMNS[targetColIndex].key]: cellValue.trim() };
+            const colKey = KMS_COLUMNS[targetColIndex].key;
+            let val = cellValue.trim();
+            if (colKey === "unit") val = resolveUnitName(val, customAliases);
+            newData[targetRowIndex] = { ...newData[targetRowIndex], [colKey]: val };
           }
         });
       });
@@ -689,7 +834,10 @@ const AdminPanel = ({
         row.split("\t").forEach((cellValue, cIndex) => {
           const targetColIndex = startColIndex + cIndex;
           if (targetColIndex < QUANTITIES_COLUMNS.length) {
-            newData[targetRowIndex] = { ...newData[targetRowIndex], [QUANTITIES_COLUMNS[targetColIndex].key]: cellValue.trim() };
+            const colKey = QUANTITIES_COLUMNS[targetColIndex].key;
+            let val = cellValue.trim();
+            if (colKey === "birim") val = resolveUnitName(val, customAliases);
+            newData[targetRowIndex] = { ...newData[targetRowIndex], [colKey]: val };
           }
         });
       });
@@ -711,7 +859,10 @@ const AdminPanel = ({
         row.split("\t").forEach((cellValue, cIndex) => {
           const targetColIndex = startColIndex + cIndex;
           if (targetColIndex < FLEET_MONTHLY_COLUMNS.length) {
-            newData[targetRowIndex] = { ...newData[targetRowIndex], [FLEET_MONTHLY_COLUMNS[targetColIndex].key]: cellValue.trim() };
+            const colKey = FLEET_MONTHLY_COLUMNS[targetColIndex].key;
+            let val = cellValue.trim();
+            if (colKey === "unit") val = resolveUnitName(val, customAliases);
+            newData[targetRowIndex] = { ...newData[targetRowIndex], [colKey]: val };
           }
         });
       });
@@ -731,9 +882,11 @@ const AdminPanel = ({
         row.split("\t").forEach((cellValue, cIndex) => {
           const targetColIndex = startColIndex + cIndex;
           if (targetColIndex < NIHAI_TESLIM_COLUMNS.length) {
+            const colKey = NIHAI_TESLIM_COLUMNS[targetColIndex].key;
             let val = cellValue.trim();
-            if (targetColIndex === 1) val = val.replace(",", ".");
-            newData[targetRowIndex] = { ...newData[targetRowIndex], [NIHAI_TESLIM_COLUMNS[targetColIndex].key]: val };
+            if (colKey === "unit") val = resolveUnitName(val, customAliases);
+            else if (targetColIndex === 1) val = val.replace(",", ".");
+            newData[targetRowIndex] = { ...newData[targetRowIndex], [colKey]: val };
           }
         });
       });
@@ -887,7 +1040,26 @@ const AdminPanel = ({
     }
   };
 
-  const handleSave = async () => {
+  // Tanınmayan birimleri tespit edip etkileşimli öğretme penceresini açar
+  const checkUnknownUnitsOrPrompt = (resolvedUnitList, allowUnknown) => {
+    if (allowUnknown) return false;
+    const unknowns = [...new Set(resolvedUnitList.filter((u) => u && !UNITS.includes(u)))];
+    if (unknowns.length === 0) return false;
+
+    const initialSelections = {};
+    unknowns.forEach((u) => {
+      initialSelections[u] = "";
+    });
+    setUnknownModal({
+      open: true,
+      units: unknowns,
+      selections: initialSelections,
+      learnPermanently: true
+    });
+    return true;
+  };
+
+  const executeSave = async (aliasesToUse = customAliases, allowUnknown = false) => {
     const targetYear = parseInt(selectedYear, 10);
     const targetMonth = parseInt(selectedMonth, 10);
 
@@ -996,7 +1168,7 @@ const AdminPanel = ({
 
         const grouped = {};
         validRows.forEach((r) => {
-          const unit = normalizeUnit(r.unit);
+          const unit = resolveUnitName(r.unit, aliasesToUse);
           const docId = makeSafeDocId(unit, targetYear, targetMonth);
           if (!grouped[docId]) grouped[docId] = { unit, year: targetYear, month: targetMonth, records: [] };
           grouped[docId].records.push({
@@ -1011,32 +1183,22 @@ const AdminPanel = ({
           });
         });
 
-        const unknownUnits = [
-          ...new Set(Object.values(grouped).map((g) => g.unit).filter((u) => !UNITS.includes(u)))
-        ];
-        const warningText =
-          unknownUnits.length > 0
-            ? `\n\nDİKKAT: Sistemdeki birim listesinde (UNITS) olmayan adlar var:\n- ${unknownUnits.join("\n- ")}\nYine de bu isimlerle kaydedilsin mi?`
-            : "";
+        if (checkUnknownUnitsOrPrompt(Object.values(grouped).map((g) => g.unit), allowUnknown)) return;
 
         if (
           !window.confirm(
-            `${validRows.length} adet aylık araç bilgisi (${Object.keys(grouped).length} birim) kaydedilecek. Bu aya ait önceki tüm kayıtlar silinip sadece bu liste geçerli olacak.${warningText}\n\nOnaylıyor musunuz?`
+            `${validRows.length} adet aylık araç bilgisi (${Object.keys(grouped).length} birim) kaydedilecek. Bu aya ait önceki tüm kayıtlar silinip sadece bu liste geçerli olacak. Onaylıyor musunuz?`
           )
         )
           return;
 
         const newDocIds = new Set(Object.keys(grouped));
         const ops = [];
-
-        // Yeni listede artık olmayan tüm eski/hatalı dokümanları sil
         existingDocs.forEach((docSnap) => {
           if (!newDocIds.has(docSnap.id)) {
             ops.push({ type: "delete", ref: docSnap.ref });
           }
         });
-
-        // Yeni listeyi üzerine yaz (merge: false)
         Object.keys(grouped).forEach((docId) => {
           ops.push({
             type: "set",
@@ -1083,7 +1245,7 @@ const AdminPanel = ({
 
         const newMap = {};
         validRows.forEach((r) => {
-          const unit = normalizeUnit(r.unit);
+          const unit = resolveUnitName(r.unit, aliasesToUse);
           let val = String(r.score).replace(/%/g, "").replace(/\s/g, "").replace(/,/g, ".");
           val = parseFloat(val);
           if (!isNaN(val)) {
@@ -1098,16 +1260,7 @@ const AdminPanel = ({
           }
         });
 
-        const unknownUnits = [
-          ...new Set(Object.values(newMap).map((g) => g.unit).filter((u) => !UNITS.includes(u)))
-        ];
-        if (
-          unknownUnits.length > 0 &&
-          !window.confirm(
-            `DİKKAT: Sistemdeki birim listesinde (UNITS) olmayan adlar var:\n- ${unknownUnits.join("\n- ")}\nYine de kaydedilsin mi?`
-          )
-        )
-          return;
+        if (checkUnknownUnitsOrPrompt(Object.values(newMap).map((g) => g.unit), allowUnknown)) return;
 
         const recordsToUpdate = [...Object.values(newMap)];
         existingMonthDocs.forEach((d) => {
@@ -1161,7 +1314,7 @@ const AdminPanel = ({
 
         const groupedByDocId = {};
         validRows.forEach((r) => {
-          const unitName = normalizeUnit(r.unit);
+          const unitName = resolveUnitName(r.unit, aliasesToUse);
           const docId = makeSafeDocId(unitName, targetYear, targetMonth);
           if (!groupedByDocId[docId]) {
             groupedByDocId[docId] = { id: docId, unit: unitName, year: targetYear, month: targetMonth, personnel: [] };
@@ -1175,16 +1328,7 @@ const AdminPanel = ({
           });
         });
 
-        const unknownUnits = [
-          ...new Set(Object.values(groupedByDocId).map((g) => g.unit).filter((u) => !UNITS.includes(u)))
-        ];
-        if (
-          unknownUnits.length > 0 &&
-          !window.confirm(
-            `DİKKAT: Sistemdeki birim listesinde (UNITS) olmayan adlar var:\n- ${unknownUnits.join("\n- ")}\nYine de kaydedilsin mi?`
-          )
-        )
-          return;
+        if (checkUnknownUnitsOrPrompt(Object.values(groupedByDocId).map((g) => g.unit), allowUnknown)) return;
 
         const recordsToUpdate = [...Object.values(groupedByDocId)];
         existingMonthDocs.forEach((d) => {
@@ -1228,7 +1372,7 @@ const AdminPanel = ({
           const parts = String(r.tarih).split(/[./-]/);
           if (parts.length > 0) {
             const day = parseInt(parts[0], 10);
-            const unit = normalizeUnit(r.unit);
+            const unit = resolveUnitName(r.unit, aliasesToUse);
             const docId = makeSafeDocId(unit, targetYear, targetMonth);
             if (!grouped[docId]) grouped[docId] = { unit, year: targetYear, month: targetMonth, records: [] };
             grouped[docId].records.push({
@@ -1240,17 +1384,11 @@ const AdminPanel = ({
           }
         });
 
-        const unknownUnits = [
-          ...new Set(Object.values(grouped).map((g) => g.unit).filter((u) => !UNITS.includes(u)))
-        ];
-        const warningText =
-          unknownUnits.length > 0
-            ? `\n\nDİKKAT: Sistemdeki birim listesinde (UNITS) olmayan adlar var:\n- ${unknownUnits.join("\n- ")}\nYine de kaydedilsin mi?`
-            : "";
+        if (checkUnknownUnitsOrPrompt(Object.values(grouped).map((g) => g.unit), allowUnknown)) return;
 
         if (
           !window.confirm(
-            `${validRows.length} adet günlük KM verisi kaydedilecek. Bu aya ait önceki tüm kayıtlar silinip sadece bu liste geçerli olacak.${warningText}\n\nOnaylıyor musunuz?`
+            `${validRows.length} adet günlük KM verisi kaydedilecek. Bu aya ait önceki tüm kayıtlar silinip sadece bu liste geçerli olacak. Onaylıyor musunuz?`
           )
         )
           return;
@@ -1354,7 +1492,7 @@ const AdminPanel = ({
           const parts = String(r.tarih).split(/[./-]/);
           if (parts.length > 0) {
             const day = parseInt(parts[0], 10);
-            const unit = normalizeUnit(r.birim);
+            const unit = resolveUnitName(r.birim, aliasesToUse);
             const docId = makeSafeDocId(unit, targetYear, targetMonth);
             if (!grouped[docId]) grouped[docId] = { unit, year: targetYear, month: targetMonth, records: [] };
             grouped[docId].records.push({
@@ -1367,16 +1505,7 @@ const AdminPanel = ({
           }
         });
 
-        const unknownUnits = [
-          ...new Set(Object.values(grouped).map((g) => g.unit).filter((u) => !UNITS.includes(u)))
-        ];
-        if (
-          unknownUnits.length > 0 &&
-          !window.confirm(
-            `DİKKAT: Sistemdeki birim listesinde (UNITS) olmayan adlar var:\n- ${unknownUnits.join("\n- ")}\nYine de kaydedilsin mi?`
-          )
-        )
-          return;
+        if (checkUnknownUnitsOrPrompt(Object.values(grouped).map((g) => g.unit), allowUnknown)) return;
 
         const newDocIds = new Set(Object.keys(grouped));
         const ops = [];
@@ -1406,6 +1535,40 @@ const AdminPanel = ({
     }
   };
 
+  const handleSave = () => executeSave(customAliases, false);
+
+  // Tanınmayan birim penceresinden "Eşleştir ve Kaydet" dendiğinde
+  const handleConfirmUnknownUnits = async () => {
+    const newlyMapped = {};
+    Object.entries(unknownModal.selections).forEach(([rawUnit, targetUnit]) => {
+      if (targetUnit) {
+        const key = toUnitKey(rawUnit);
+        if (key) {
+          newlyMapped[key] = { raw: rawUnit, target: targetUnit };
+        }
+      }
+    });
+
+    const effectiveAliases = { ...customAliases, ...newlyMapped };
+    if (unknownModal.learnPermanently && Object.keys(newlyMapped).length > 0) {
+      await persistCustomAliases(effectiveAliases);
+    }
+    applyAliasesToActiveGrid(effectiveAliases);
+    setUnknownModal({ open: false, units: [], selections: {}, learnPermanently: true });
+    await executeSave(effectiveAliases, true);
+  };
+
+  const handleSaveWithoutMapping = async () => {
+    setUnknownModal({ open: false, units: [], selections: {}, learnPermanently: true });
+    await executeSave(customAliases, true);
+  };
+
+  // Hücre birim adı tanınıyor mu kontrolü (görsel uyarı için)
+  const isUnrecognizedUnitCell = (val) => {
+    if (!val || !String(val).trim()) return false;
+    return !UNITS.includes(resolveUnitName(val, customAliases));
+  };
+
   if (isLoadingData) {
     return (
       <div className="fixed inset-0 bg-white z-50 flex flex-col items-center justify-center">
@@ -1414,6 +1577,10 @@ const AdminPanel = ({
       </div>
     );
   }
+
+  const customAliasEntries = Object.entries(customAliases).sort((a, b) =>
+    String(a[1]?.raw || a[0]).localeCompare(String(b[1]?.raw || b[0]), "tr-TR")
+  );
 
   return (
     <div className="fixed inset-0 bg-white z-50 flex flex-col">
@@ -1430,6 +1597,16 @@ const AdminPanel = ({
           </div>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
+          <button
+            onClick={() => setShowAliasModal(true)}
+            className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg text-sm font-bold shadow-lg transition-colors flex items-center gap-2"
+            title="Farklı yazılan birim adlarını sisteme öğretin"
+          >
+            <BookOpen size={16} /> Birim Eşleştir (Eğit)
+            {customAliasEntries.length > 0 && (
+              <span className="bg-white/20 px-1.5 py-0.5 rounded text-xs">{customAliasEntries.length}</span>
+            )}
+          </button>
           <button
             onClick={handleExportExcel}
             className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-sm font-bold shadow-lg transition-colors flex items-center gap-2"
@@ -1543,6 +1720,15 @@ const AdminPanel = ({
             {activeTab === "ats" && <span className="text-xs text-teal-800 font-medium">Sadece Plaka kopyalayın. (Bu araçlar analiz ekranında "ATS YOK" olarak görünür).</span>}
 
             <div className="ml-auto flex gap-2">
+              {["personnel", "quantities", "fleetMonthly", "nihaiTeslim", "kms"].includes(activeTab) && (
+                <button
+                  onClick={() => applyAliasesToActiveGrid(customAliases)}
+                  className="flex items-center gap-1 px-3 py-1.5 bg-white text-indigo-600 rounded border border-indigo-200 text-xs font-bold hover:bg-indigo-50 transition-colors"
+                  title="Ekrandaki tüm birim adlarını sözlüğe göre otomatik düzelt"
+                >
+                  <Sparkles size={14} /> Birimleri Düzelt
+                </button>
+              )}
               <button onClick={handleClearGrid} className="flex items-center gap-1 px-3 py-1.5 bg-white text-orange-600 rounded border border-orange-200 text-xs font-bold hover:bg-orange-50 transition-colors">
                 <RotateCcw size={14} /> Ekranı Temizle
               </button>
@@ -1706,16 +1892,23 @@ const AdminPanel = ({
                   {FLEET_MONTHLY_COLUMNS.map((col, cIndex) => {
                     const isSelected = isCellSelected(rIndex, cIndex);
                     const val = row[col.key] || "";
+                    const isUnknown = col.key === "unit" && isUnrecognizedUnitCell(val);
                     return (
                       <td key={col.key} className="p-0 border-r border-slate-100 relative">
                         <input
                           id={`cell-fleetMonthly-${rIndex}-${col.key}`}
                           type="text"
-                          className={`w-full h-full p-2 text-left outline-none focus:z-10 relative transition-all text-slate-700 font-mono text-xs cursor-default ${
-                            isSelected ? "bg-emerald-200 ring-1 ring-emerald-400" : "bg-transparent focus:ring-2 focus:ring-emerald-500 focus:bg-white"
+                          title={isUnknown ? "Tanınmayan birim adı. Kaydet dediğinizde sisteme öğretebilirsiniz." : ""}
+                          className={`w-full h-full p-2 text-left outline-none focus:z-10 relative transition-all font-mono text-xs cursor-default ${
+                            isSelected
+                              ? "bg-emerald-200 ring-1 ring-emerald-400 text-slate-800"
+                              : isUnknown
+                              ? "bg-amber-100 text-amber-900 font-bold focus:ring-2 focus:ring-amber-500"
+                              : "bg-transparent text-slate-700 focus:ring-2 focus:ring-emerald-500 focus:bg-white"
                           }`}
                           value={val}
                           onChange={(e) => handleFleetMonthlyChange(rIndex, col.key, e.target.value)}
+                          onBlur={(e) => col.key === "unit" && handleUnitCellBlur("fleetMonthly", rIndex, col.key, e.target.value)}
                           onPaste={(e) => handleFleetMonthlyPaste(e, rIndex, cIndex)}
                           onKeyDown={(e) => handleKeyDown(e, rIndex, cIndex)}
                           onFocus={(e) => handleFocus(e, rIndex, cIndex)}
@@ -1736,17 +1929,24 @@ const AdminPanel = ({
                   {NIHAI_TESLIM_COLUMNS.map((col, cIndex) => {
                     const isSelected = isCellSelected(rIndex, cIndex);
                     const val = row[col.key] || "";
+                    const isUnknown = col.key === "unit" && isUnrecognizedUnitCell(val);
                     return (
                       <td key={col.key} className="p-0 border-r border-slate-100 relative">
                         <input
                           id={`cell-nihaiTeslim-${rIndex}-${col.key}`}
                           type="text"
-                          className={`w-full h-full p-3 text-left outline-none focus:z-10 relative transition-all text-slate-700 font-mono text-sm cursor-default ${
-                            isSelected ? "bg-amber-200 ring-1 ring-amber-400" : "bg-transparent focus:ring-2 focus:ring-amber-500 focus:bg-white"
+                          title={isUnknown ? "Tanınmayan birim adı. Kaydet dediğinizde sisteme öğretebilirsiniz." : ""}
+                          className={`w-full h-full p-3 text-left outline-none focus:z-10 relative transition-all font-mono text-sm cursor-default ${
+                            isSelected
+                              ? "bg-amber-200 ring-1 ring-amber-400 text-slate-800"
+                              : isUnknown
+                              ? "bg-amber-100 text-amber-900 font-bold focus:ring-2 focus:ring-amber-500"
+                              : "bg-transparent text-slate-700 focus:ring-2 focus:ring-amber-500 focus:bg-white"
                           }`}
                           value={val}
                           placeholder={col.label}
                           onChange={(e) => handleNihaiTeslimChange(rIndex, col.key, e.target.value)}
+                          onBlur={(e) => col.key === "unit" && handleUnitCellBlur("nihaiTeslim", rIndex, col.key, e.target.value)}
                           onPaste={(e) => handleNihaiTeslimPaste(e, rIndex, cIndex)}
                           onKeyDown={(e) => handleKeyDown(e, rIndex, cIndex)}
                           onFocus={(e) => handleFocus(e, rIndex, cIndex)}
@@ -1767,19 +1967,26 @@ const AdminPanel = ({
                   {PERSONNEL_COLUMNS.map((col, cIndex) => {
                     const isSelected = isCellSelected(rIndex, cIndex);
                     const val = row[col.key] !== undefined && row[col.key] !== null ? row[col.key] : "";
+                    const isUnknown = col.key === "unit" && isUnrecognizedUnitCell(val);
                     return (
                       <td key={col.key} className="p-0 border-r border-slate-100 relative">
                         <input
                           id={`cell-personnel-${rIndex}-${col.key}`}
                           type="text"
+                          title={isUnknown ? "Tanınmayan birim adı. Kaydet dediğinizde sisteme öğretebilirsiniz." : ""}
                           className={`w-full h-full p-2 ${
                             col.key === "name" || col.key === "unit" ? "text-left font-semibold" : "text-center"
-                          } outline-none focus:z-10 relative transition-all text-slate-700 font-mono text-sm cursor-default ${
-                            isSelected ? "bg-purple-200 ring-1 ring-purple-400" : "bg-transparent focus:ring-2 focus:ring-purple-500 focus:bg-white"
+                          } outline-none focus:z-10 relative transition-all font-mono text-sm cursor-default ${
+                            isSelected
+                              ? "bg-purple-200 ring-1 ring-purple-400 text-slate-800"
+                              : isUnknown
+                              ? "bg-amber-100 text-amber-900 font-bold focus:ring-2 focus:ring-amber-500"
+                              : "bg-transparent text-slate-700 focus:ring-2 focus:ring-purple-500 focus:bg-white"
                           }`}
                           placeholder={col.key === "name" ? "Personel Adı" : col.key === "unit" ? "Birim" : "-"}
                           value={val}
                           onChange={(e) => handlePersonnelChange(rIndex, col.key, e.target.value)}
+                          onBlur={(e) => col.key === "unit" && handleUnitCellBlur("personnel", rIndex, col.key, e.target.value)}
                           onPaste={(e) => handlePersonnelPaste(e, rIndex, cIndex)}
                           onKeyDown={(e) => handleKeyDown(e, rIndex, cIndex)}
                           onFocus={(e) => handleFocus(e, rIndex, cIndex)}
@@ -1800,17 +2007,24 @@ const AdminPanel = ({
                   {QUANTITIES_COLUMNS.map((col, cIndex) => {
                     const isSelected = isCellSelected(rIndex, cIndex);
                     const val = row[col.key] !== undefined && row[col.key] !== null ? row[col.key] : "";
+                    const isUnknown = col.key === "birim" && isUnrecognizedUnitCell(val);
                     return (
                       <td key={col.key} className="p-0 border-r border-slate-100 relative">
                         <input
                           id={`cell-quantities-${rIndex}-${col.key}`}
                           type="text"
-                          className={`w-full h-full p-2 text-left outline-none focus:z-10 relative transition-all text-slate-700 font-mono text-sm cursor-default ${
-                            isSelected ? "bg-pink-200 ring-1 ring-pink-400" : "bg-transparent focus:ring-2 focus:ring-pink-500 focus:bg-white"
+                          title={isUnknown ? "Tanınmayan birim adı. Kaydet dediğinizde sisteme öğretebilirsiniz." : ""}
+                          className={`w-full h-full p-2 text-left outline-none focus:z-10 relative transition-all font-mono text-sm cursor-default ${
+                            isSelected
+                              ? "bg-pink-200 ring-1 ring-pink-400 text-slate-800"
+                              : isUnknown
+                              ? "bg-amber-100 text-amber-900 font-bold focus:ring-2 focus:ring-amber-500"
+                              : "bg-transparent text-slate-700 focus:ring-2 focus:ring-pink-500 focus:bg-white"
                           }`}
                           placeholder={col.label}
                           value={val}
                           onChange={(e) => handleQuantitiesChange(rIndex, col.key, e.target.value)}
+                          onBlur={(e) => col.key === "birim" && handleUnitCellBlur("quantities", rIndex, col.key, e.target.value)}
                           onPaste={(e) => handleQuantitiesPaste(e, rIndex, cIndex)}
                           onKeyDown={(e) => handleKeyDown(e, rIndex, cIndex)}
                           onFocus={(e) => handleFocus(e, rIndex, cIndex)}
@@ -1831,17 +2045,24 @@ const AdminPanel = ({
                   {KMS_COLUMNS.map((col, cIndex) => {
                     const isSelected = isCellSelected(rIndex, cIndex);
                     const val = row[col.key] !== undefined && row[col.key] !== null ? row[col.key] : "";
+                    const isUnknown = col.key === "unit" && isUnrecognizedUnitCell(val);
                     return (
                       <td key={col.key} className="p-0 border-r border-slate-100 relative">
                         <input
                           id={`cell-kms-${rIndex}-${col.key}`}
                           type="text"
-                          className={`w-full h-full p-3 text-left outline-none focus:z-10 relative transition-all text-slate-700 font-mono font-bold cursor-default ${
-                            isSelected ? "bg-red-200 ring-1 ring-red-400" : "bg-transparent focus:ring-2 focus:ring-red-500 focus:bg-white"
+                          title={isUnknown ? "Tanınmayan birim adı. Kaydet dediğinizde sisteme öğretebilirsiniz." : ""}
+                          className={`w-full h-full p-3 text-left outline-none focus:z-10 relative transition-all font-mono font-bold cursor-default ${
+                            isSelected
+                              ? "bg-red-200 ring-1 ring-red-400 text-slate-800"
+                              : isUnknown
+                              ? "bg-amber-100 text-amber-900 focus:ring-2 focus:ring-amber-500"
+                              : "bg-transparent text-slate-700 focus:ring-2 focus:ring-red-500 focus:bg-white"
                           }`}
                           placeholder={col.label}
                           value={val}
                           onChange={(e) => handleKmsChange(rIndex, col.key, e.target.value)}
+                          onBlur={(e) => col.key === "unit" && handleUnitCellBlur("kms", rIndex, col.key, e.target.value)}
                           onPaste={(e) => handleKmsPaste(e, rIndex, cIndex)}
                           onKeyDown={(e) => handleKeyDown(e, rIndex, cIndex)}
                           onFocus={(e) => handleFocus(e, rIndex, cIndex)}
@@ -1889,6 +2110,200 @@ const AdminPanel = ({
           </tbody>
         </table>
       </div>
+
+      {/* ================= BİRİM EŞLEŞTİRME (EĞİTME) MODALI ================= */}
+      {showAliasModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden border border-slate-200">
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <BookOpen className="text-indigo-400" size={20} />
+                <div>
+                  <h3 className="font-bold text-base">Birim Adı Eşleştirme (Admin Eğitimi)</h3>
+                  <p className="text-xs text-slate-300">Farklı yazılan birim adlarını resmi birimlere kalıcı olarak bağlayın.</p>
+                </div>
+              </div>
+              <button onClick={() => setShowAliasModal(false)} className="p-1.5 hover:bg-white/10 rounded-lg transition-colors">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5">
+              <form onSubmit={handleAddCustomAlias} className="bg-indigo-50/70 border border-indigo-100 rounded-xl p-4 space-y-3">
+                <div className="text-xs font-bold text-indigo-900 uppercase tracking-wider">Yeni Kural Öğret</div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                  <input
+                    type="text"
+                    value={newAliasRaw}
+                    onChange={(e) => setNewAliasRaw(e.target.value)}
+                    placeholder="Kaynak yazım (Örn: AYDIN_DDN, LİMANTEPE ŞB)"
+                    className="sm:col-span-5 px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500 text-slate-800"
+                  />
+                  <div className="sm:col-span-1 text-center font-bold text-slate-400">→</div>
+                  <select
+                    value={newAliasTarget}
+                    onChange={(e) => setNewAliasTarget(e.target.value)}
+                    className="sm:col-span-4 px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-semibold outline-none focus:ring-2 focus:ring-indigo-500 text-slate-800"
+                  >
+                    {UNITS.map((u) => (
+                      <option key={u} value={u}>{u}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    className="sm:col-span-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2 px-3 rounded-lg text-sm flex items-center justify-center gap-1 transition-colors"
+                  >
+                    <Plus size={16} /> Ekle
+                  </button>
+                </div>
+              </form>
+
+              <div>
+                <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                  Öğretilen Özel Eşleştirmeler ({customAliasEntries.length})
+                </h4>
+                {customAliasEntries.length === 0 ? (
+                  <div className="text-sm text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-xl p-4 text-center">
+                    Henüz özel kural eklenmedi. Yukarıdan ekleyebilir veya tanınmayan bir veri kaydettiğinizde otomatik öğretebilirsiniz.
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-56 overflow-y-auto">
+                    {customAliasEntries.map(([key, item]) => (
+                      <div key={key} className="px-4 py-2.5 flex items-center justify-between hover:bg-slate-50 text-sm">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded">
+                            {typeof item === "string" ? key : item.raw}
+                          </span>
+                          <span className="text-slate-400 font-bold">→</span>
+                          <span className="font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                            {typeof item === "string" ? item : item.target}
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => handleDeleteCustomAlias(key)}
+                          className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 p-1.5 rounded-lg transition-colors"
+                          title="Kuralı Sil"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4">
+                <div className="text-xs font-bold text-emerald-900 uppercase tracking-wider mb-1.5">
+                  Otomatik Tanınan Yerleşik Kurallar
+                </div>
+                <p className="text-xs text-emerald-800 leading-relaxed">
+                  <strong>AYDIN / AYDIN_DDN / AYDIN DDN</strong> → AYDIN DDN &nbsp;•&nbsp;
+                  <strong>LİMANTEPE / LİMANTEPE_İRT / LİMANTEPE İRT</strong> → LİMANTEPE İRT &nbsp;•&nbsp;
+                  <strong>MARMARİS</strong> → MARMARİS İRT &nbsp;•&nbsp;
+                  <strong>KALABAK</strong> → KALABAK DDN &nbsp;•&nbsp;
+                  <strong>LODOS</strong> → LODOS DDN &nbsp;•&nbsp;
+                  <strong>TORBA</strong> → TORBA DDN &nbsp;•&nbsp;
+                  <strong>DOKUZ EYLÜL</strong> → DOKUZEYLÜL &nbsp;•&nbsp;
+                  ayrıca tüm Türkçe karakter (i/İ, ş/s, ö/o...), alt çizgi (_) ve sonundaki ŞUBE/ŞB/ACENTE ekleri otomatik düzeltilir.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+              <button
+                onClick={() => setShowAliasModal(false)}
+                className="px-5 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-sm font-bold transition-colors"
+              >
+                Kapat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= TANINMAYAN BİRİMLERİ EŞLEŞTİRME MODALI ================= */}
+      {unknownModal.open && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[85vh] flex flex-col overflow-hidden border border-amber-200">
+            <div className="bg-amber-500 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle size={22} />
+                <div>
+                  <h3 className="font-bold text-base">Tanınmayan Birim Adları Bulundu</h3>
+                  <p className="text-xs text-amber-50">Hangi resmi birime ait olduklarını seçin, sistem bir daha sormasın.</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setUnknownModal({ open: false, units: [], selections: {}, learnPermanently: true })}
+                className="p-1.5 hover:bg-white/20 rounded-lg transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3">
+              {unknownModal.units.map((u) => (
+                <div key={u} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-amber-50/60 border border-amber-200 rounded-xl">
+                  <span className="font-mono font-bold text-sm text-amber-950">{u}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-400 font-bold hidden sm:inline">→</span>
+                    <select
+                      value={unknownModal.selections[u] || ""}
+                      onChange={(e) =>
+                        setUnknownModal((prev) => ({
+                          ...prev,
+                          selections: { ...prev.selections, [u]: e.target.value }
+                        }))
+                      }
+                      className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-amber-500 min-w-[200px]"
+                    >
+                      <option value="">-- Resmi Birim Seçin --</option>
+                      {UNITS.map((officialUnit) => (
+                        <option key={officialUnit} value={officialUnit}>
+                          {officialUnit}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ))}
+
+              <label className="flex items-center gap-2.5 pt-2 text-sm text-slate-700 font-medium cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={unknownModal.learnPermanently}
+                  onChange={(e) =>
+                    setUnknownModal((prev) => ({ ...prev, learnPermanently: e.target.checked }))
+                  }
+                  className="w-4 h-4 accent-indigo-600 rounded"
+                />
+                Bu eşleştirmeleri kalıcı olarak öğren (sonraki yüklemelerde otomatik düzelt)
+              </label>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-end gap-2">
+              <button
+                onClick={() => setUnknownModal({ open: false, units: [], selections: {}, learnPermanently: true })}
+                className="px-4 py-2 text-slate-600 hover:bg-slate-200 rounded-lg text-sm font-semibold transition-colors"
+              >
+                İptal
+              </button>
+              <button
+                onClick={handleSaveWithoutMapping}
+                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-sm font-semibold transition-colors"
+              >
+                Eşleştirmeden Kaydet
+              </button>
+              <button
+                onClick={handleConfirmUnknownUnits}
+                className="px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-bold flex items-center gap-1.5 transition-colors"
+              >
+                <Check size={16} /> Eşleştir ve Kaydet
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
