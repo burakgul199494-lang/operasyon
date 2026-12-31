@@ -28,7 +28,7 @@ export const MONTH_NAMES = [
 export const METRIC_TYPES = [
   { id: "teslimPerformansi", label: "Teslim Perf. %", color: "blue" },
   { id: "adresAlimOrani", label: "Adres Alım %", color: "blue" },
-  { id: "musteriSikayet", label: "Müşteri Şikayet", color: "red" }, // <-- YENİ EKLENEN METRİK
+  { id: "musteriSikayet", label: "Müşteri Şikayet", color: "red" },
   { id: "htfOrani", label: "HTF Oranı %", color: "red" },
   { id: "rotaOrani", label: "Rota Oranı %", color: "indigo" },
   { id: "tvsOrani", label: "TVS Oranı %", color: "indigo" },
@@ -55,3 +55,122 @@ export const UNITS = [
   "TİRE", "TORBA DDN", "TORBALI", "TURGUTREİS", "UMURBEY", "URLA", "ÜÇGÖZLER", "YALIKAVAK",
   "YATAĞAN", "YELKEN", "YENİGÜN", "YENİHİSAR", "ZEYBEK",
 ];
+
+// ================= AKILLI BİRİM EŞLEŞTİRME MOTORU =================
+
+// Karşılaştırma anahtarı üretir (Türkçe karakter, boşluk, alt çizgi, tire, nokta farklarını yok eder)
+export const toUnitKey = (name) => {
+  if (!name) return "";
+  return String(name)
+    .normalize("NFC")
+    .trim()
+    .toLocaleUpperCase("tr-TR")
+    .replace(/\u0307/g, "")
+    .replace(/[_\-./()]+/g, " ")
+    .replace(/İ/g, "I")
+    .replace(/Ş/g, "S")
+    .replace(/Ğ/g, "G")
+    .replace(/Ü/g, "U")
+    .replace(/Ö/g, "O")
+    .replace(/Ç/g, "C")
+    .replace(/\s+/g, "");
+};
+
+// Resmi UNITS listesi için hızlı eşleştirme tablosu
+const UNITS_BY_KEY = UNITS.reduce((acc, unit) => {
+  acc[toUnitKey(unit)] = unit;
+  return acc;
+}, {});
+
+// Yerleşik sık kullanılan birim varyasyonları
+export const DEFAULT_UNIT_ALIASES = {
+  AYDIN: "AYDIN DDN",
+  AYDINDDN: "AYDIN DDN",
+  AYDINMERKEZ: "AYDIN DDN",
+  LIMANTEPE: "LİMANTEPE İRT",
+  LIMANTEPEIRT: "LİMANTEPE İRT",
+  LIMANTEPEIRTIBAT: "LİMANTEPE İRT",
+  MARMARIS: "MARMARİS İRT",
+  MARMARISIRT: "MARMARİS İRT",
+  MARMARISIRTIBAT: "MARMARİS İRT",
+  KALABAK: "KALABAK DDN",
+  KALABAKDDN: "KALABAK DDN",
+  LODOS: "LODOS DDN",
+  LODOSDDN: "LODOS DDN",
+  TORBA: "TORBA DDN",
+  TORBADDN: "TORBA DDN",
+  BOLGEMUDURLUGU: "BÖLGE",
+};
+
+const GENERIC_SUFFIXES = new Set([
+  "SUBESI", "SUBE", "SB",
+  "ACENTESI", "ACENTE", "AC",
+  "IRTIBAT", "MUDURLUGU", "MD",
+]);
+
+/**
+ * Verilen birim adını önce kullanıcının öğrettiği sözlükte,
+ * sonra yerleşik kurallarda, sonra UNITS listesinde esnek olarak eşleştirir.
+ */
+export const resolveUnitName = (rawName, customAliases = {}) => {
+  if (!rawName || !String(rawName).trim()) return "";
+
+  const cleanDisplay = String(rawName)
+    .normalize("NFC")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLocaleUpperCase("tr-TR");
+
+  const key = toUnitKey(cleanDisplay);
+  if (!key) return "";
+
+  // 1. Kullanıcının panelden öğrettiği özel eşleştirmeler (en yüksek öncelik)
+  const customMatch = customAliases?.[key];
+  if (customMatch) {
+    return typeof customMatch === "string" ? customMatch : customMatch.target;
+  }
+
+  // 2. Resmi UNITS listesiyle birebir / Türkçe karakter & ayırıcı esnek eşleşme
+  if (UNITS_BY_KEY[key]) {
+    return UNITS_BY_KEY[key];
+  }
+
+  // 3. Yerleşik varyasyonlar (AYDIN -> AYDIN DDN, LİMANTEPE -> LİMANTEPE İRT vb.)
+  if (DEFAULT_UNIT_ALIASES[key]) {
+    return DEFAULT_UNIT_ALIASES[key];
+  }
+
+  // 4. Sonda "ŞUBE", "ŞB", "ACENTE", "İRTİBAT" gibi ekler varsa temizleyip tekrar dene
+  const words = cleanDisplay
+    .replace(/\u0307/g, "")
+    .replace(/[_\-./()]+/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (words.length > 1) {
+    const trimmedWords = [...words];
+    while (trimmedWords.length > 1 && GENERIC_SUFFIXES.has(toUnitKey(trimmedWords[trimmedWords.length - 1]))) {
+      trimmedWords.pop();
+    }
+    const strippedKey = toUnitKey(trimmedWords.join(" "));
+    const customStripped = customAliases?.[strippedKey];
+    if (customStripped) {
+      return typeof customStripped === "string" ? customStripped : customStripped.target;
+    }
+    if (UNITS_BY_KEY[strippedKey]) {
+      return UNITS_BY_KEY[strippedKey];
+    }
+    if (DEFAULT_UNIT_ALIASES[strippedKey]) {
+      return DEFAULT_UNIT_ALIASES[strippedKey];
+    }
+  }
+
+  // Eşleşme yoksa temizlenmiş halini döndür (AdminPanel bunu tanınmayan olarak yakalar)
+  return cleanDisplay;
+};
+
+export const isKnownUnit = (rawName, customAliases = {}) => {
+  if (!rawName || !String(rawName).trim()) return true;
+  const resolved = resolveUnitName(rawName, customAliases);
+  return UNITS.includes(resolved);
+};
